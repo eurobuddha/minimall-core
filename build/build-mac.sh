@@ -33,8 +33,8 @@ if ! npx --no-install @yao-pkg/pkg --version &> /dev/null 2>&1; then
     npm install --save-dev @yao-pkg/pkg
 fi
 
-# ── 2. Clean previous Mac release files only (preserve Windows .exe) ─────────
-rm -rf "$OUT_DIR/miniMall Studio.app" "$OUT_DIR/miniMall-Studio-"*".dmg"
+# ── 2. Clean this version's Mac build only — every earlier version's DMG and the .exe files are kept ──
+rm -rf "$OUT_DIR/miniMall Studio.app" "$OUT_DIR/miniMall-Studio-$VERSION-mac.dmg"
 mkdir -p "$OUT_DIR"
 echo "✓  Output directory: $OUT_DIR"
 
