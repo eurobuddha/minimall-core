@@ -171,6 +171,45 @@ for (const [why, file] of [
   });
 }
 
+test('a download redirect to a non-GitHub host is refused, even over https with the right bytes', async () => {
+  const OFF = 'https://evil.example/' + ASSET_NAME;
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: OFF }, body: '' },
+    [OFF]: { body: PAYLOAD },
+  });
+  try {
+    assert.strictEqual((await updater.check()).available, true);
+    await assert.rejects(() => updater.download(), /off GitHub/);
+  } finally { restore(); }
+});
+
+test('a download redirect to GitHub\'s own asset host (*.githubusercontent.com) is followed', async () => {
+  const CDN = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/' + ASSET_NAME + '?sig=x';
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: CDN }, body: '' },
+    [CDN]: { body: PAYLOAD },
+  });
+  try {
+    await updater.check();
+    assert.deepStrictEqual(fs.readFileSync(await updater.download()), PAYLOAD);
+  } finally { restore(); }
+});
+
+test('a lookalike host (githubusercontent.com.evil.example) is not GitHub', async () => {
+  const FAKE = 'https://objects.githubusercontent.com.evil.example/' + ASSET_NAME;
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: FAKE }, body: '' },
+    [FAKE]: { body: PAYLOAD },
+  });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /off GitHub/);
+  } finally { restore(); }
+});
+
 test('with the real feed, a redirect to http://127.0.0.1 is refused too (loopback http is for a loopback feed only)', async () => {
   const LOOP = 'http://127.0.0.1:3456/miniMall-Studio-9.9.9-mac.dmg';
   stubGet({

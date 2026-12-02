@@ -73,12 +73,17 @@ function fileAllowed(file, key, version) {
   return isLoopbackHttp(new URL(feedUrl())) ? schemeOk(new URL(file)) : file === releaseAsset(key, version);
 }
 
-function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0 } = {}) {
+/** GitHub serves release assets from github.com and redirects to *.githubusercontent.com; nothing else is a release host. */
+const isGitHubHost = (u) => u.protocol === 'https:' && (u.hostname === 'github.com' || u.hostname.endsWith('.githubusercontent.com'));
+
+/** githubOnly: every hop, each redirect included, must stay on a GitHub release host (the installer download). */
+function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0, githubOnly = false } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     // The scheme is checked on EVERY hop: a redirect is a new URL and gets the same check, so one 302 to
     // http:// cannot silently downgrade the feed (which is the whole update channel) or the installer.
     if (!schemeOk(u)) { reject(new Error('refusing a non-https update URL: ' + u.protocol + '//' + u.hostname)); return; }
+    if (githubOnly && !isGitHubHost(u)) { reject(new Error('refusing a download hop off GitHub: ' + u.protocol + '//' + u.hostname)); return; }
     const mod = u.protocol === 'http:' ? http : https;
     const req = mod.get(u, { headers: { 'User-Agent': 'miniMall-Studio/' + VERSION, Accept: '*/*' }, timeout }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
@@ -87,7 +92,7 @@ function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0 } = {}) {
         // ("https://exa mple.com/x") would throw past the promise and kill the studio. Reject instead.
         let next;
         try { next = new URL(res.headers.location, url).toString(); } catch (e) { return reject(new Error('bad redirect from the update host')); }
-        return get(next, { timeout, maxRedirects: maxRedirects - 1, maxBytes }).then(resolve, reject);
+        return get(next, { timeout, maxRedirects: maxRedirects - 1, maxBytes, githubOnly }).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
       const chunks = []; let total = 0;
@@ -146,7 +151,10 @@ async function download() {
   // The hash is MANDATORY: the mac build is ad-hoc signed and the Windows .exe files are unsigned, so the
   // feed's sha256 is the only thing standing between this button and an arbitrary executable.
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
-  const buf = await get(file, { timeout: 15 * 60_000, maxBytes: size > 0 ? size : 0 });
+  // The pinned URL is on github.com; its redirect must not be able to hand the download to another host either.
+  // (A loopback test feed is exempt, as in fileAllowed.)
+  const githubOnly = !isLoopbackHttp(new URL(feedUrl()));
+  const buf = await get(file, { timeout: 15 * 60_000, maxBytes: size > 0 ? size : 0, githubOnly });
   const got = crypto.createHash('sha256').update(buf).digest('hex');
   if (got !== sha256) throw new Error('sha256 mismatch — the download does not match the feed; not saved');
   if (size > 0 && buf.length !== size) throw new Error('size mismatch — the download does not match the feed; not saved');
