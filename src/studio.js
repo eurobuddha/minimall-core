@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { exec } = require('child_process');
 const builder = require('./builder');
+const updater = require('./updater');
 
 const PORT = process.env.PORT || 3456;
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -46,6 +47,21 @@ async function handleBuild(req, res) {
   }
 }
 
+// The update POSTs fetch from the network and write to ~/Downloads, so only this studio's own page may send
+// them: a custom header forces a CORS preflight no other origin can pass, and the Host check stops a
+// DNS-rebound name from posing as same-origin.
+function fromStudioPage(req) {
+  return req.headers['x-minimall-studio'] === '1' && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host || '');
+}
+async function handleUpdate(req, res, action) {
+  if (!fromStudioPage(req)) return jsonResponse(res, 403, { error: 'forbidden' });
+  try {
+    if (action === 'check') { await updater.check(); return jsonResponse(res, 200, updater.current()); }
+    const file = await updater.download();
+    return jsonResponse(res, 200, { path: file, status: updater.current() });
+  } catch (e) { return jsonResponse(res, 500, { error: e.message }); }
+}
+
 function handleDownload(res, name) {
   const filePath = path.join(DIST_DIR, path.basename(name));
   if (!fs.existsSync(filePath)) { res.writeHead(404); res.end('Not found'); return; }
@@ -68,6 +84,9 @@ const server = http.createServer(async (req, res) => {
     if (url === '/style.css') return serveFile(res, path.join(WEB_DIR, 'style.css'));
     if (url === '/api/tokens' && req.method === 'GET') return jsonResponse(res, 200, builder.TOKENS);
     if (url === '/api/build' && req.method === 'POST') return await handleBuild(req, res);
+    if (url === '/api/update' && req.method === 'GET') return jsonResponse(res, 200, updater.current());
+    if (url === '/api/update/check' && req.method === 'POST') return await handleUpdate(req, res, 'check');
+    if (url === '/api/update/download' && req.method === 'POST') return await handleUpdate(req, res, 'download');
     if (url.startsWith('/api/download/')) return handleDownload(res, decodeURIComponent(url.slice('/api/download/'.length)));
     res.writeHead(404); res.end('Not found');
   } catch (e) { res.writeHead(500); res.end('Error: ' + e.message); }
@@ -78,4 +97,5 @@ server.listen(PORT, '127.0.0.1', () => {   // loopback only — never expose the
   console.log('miniMall-core studio → ' + u);
   const open = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
   exec(`${open} ${u}`, () => {});
+  updater.start();   // first feed check ~8 s after launch, then every 6 h; a failed check only shows in the Updates card
 });

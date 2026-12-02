@@ -152,6 +152,54 @@ document.getElementById('build').addEventListener('click', async () => {
   }
 });
 
+// ── App updates ──────────────────────────────────────────────────────────────
+// The store feed is checked by the studio process (src/updater.js); the pill appears when a newer build exists.
+// The POSTs carry X-MiniMall-Studio so no other web page can drive them (see fromStudioPage in src/studio.js).
+const updPost = async (what) => {
+  const r = await fetch('/api/update/' + what, { method: 'POST', headers: { 'X-MiniMall-Studio': '1' } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+};
+function drawUpdate(u) {
+  document.getElementById('hdrVer').textContent = 'v' + u.running;
+  const pill = document.getElementById('hdrUpdate');
+  pill.hidden = !u.available;
+  if (u.available) pill.textContent = 'Update ' + u.version;
+  const b = document.getElementById('updBody');
+  b.innerHTML = '';
+  if (u.error && !u.available) b.textContent = 'Could not read the feed (' + u.error + '). Running v' + u.running + '.';
+  else if (u.available) {
+    b.appendChild(el('b', {}, 'miniMall Studio ' + u.version));
+    b.appendChild(document.createTextNode(' is available (you run v' + u.running + ')' + (u.date ? ' · ' + u.date : '')));
+    if (u.notes) { b.appendChild(el('br')); b.appendChild(document.createTextNode(u.notes)); }
+    if (u.downloaded) { b.appendChild(el('br')); b.appendChild(document.createTextNode('Downloaded to ' + u.downloaded)); }
+  } else if (u.checkedAt) b.textContent = 'You run the newest build, v' + u.running + ' (checked ' + new Date(u.checkedAt).toLocaleTimeString() + ').';
+  else b.textContent = 'Running v' + u.running + ' — the first check runs a few seconds after launch.';
+  document.getElementById('updGet').hidden = !u.available;
+}
+const refreshUpdate = () => fetch('/api/update').then((r) => r.json()).then(drawUpdate).catch(() => {});
+document.getElementById('hdrUpdate').addEventListener('click', () =>
+  document.getElementById('updCard').scrollIntoView({ block: 'start', behavior: 'smooth' }));
+document.getElementById('updCheck').addEventListener('click', async () => {
+  const st = document.getElementById('updStatus');
+  st.textContent = 'Checking…'; st.className = 'status working';
+  try { drawUpdate(await updPost('check')); st.textContent = ''; st.className = 'status'; }
+  catch (e) { st.textContent = e.message; st.className = 'status bad'; }
+});
+document.getElementById('updGet').addEventListener('click', async () => {
+  const btn = document.getElementById('updGet'), st = document.getElementById('updStatus');
+  btn.disabled = true; st.textContent = 'Downloading — the file is verified against the feed before it is saved…'; st.className = 'status working';
+  try {
+    const r = await updPost('download');
+    st.textContent = '✓ Saved and verified: ' + r.path + ' — quit miniMall Studio, install it over this one, then open it again.';
+    st.className = 'status ok';
+    drawUpdate(r.status);
+  } catch (e) { st.textContent = e.message; st.className = 'status bad'; }
+  btn.disabled = false;
+});
+refreshUpdate(); setTimeout(refreshUpdate, 15_000); setInterval(refreshUpdate, 60_000);   // the first feed check runs ~8 s after launch
+
 // seed one empty product
 products.push({ name: '', description: '', price: '', maxUnits: 10, mode: 'units' });
 renderProducts();

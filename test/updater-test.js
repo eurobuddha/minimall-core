@@ -1,0 +1,151 @@
+'use strict';
+/*
+ * node --test test/updater-test.js — guards on miniMall Studio's own update channel.
+ * Ported from minimaCore Desktop's scripts/updater-test.cjs: this is the one path that puts an executable in
+ * front of the user, so a redirect must not downgrade the transfer to http, and a feed without a sha256 must
+ * never produce an unverified installer in ~/Downloads (the mac build is ad-hoc signed, the .exe files unsigned).
+ * No network: http/https .get are stubbed. HOME points at a temp dir, so ~/Downloads is throwaway.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('node:http');
+const https = require('node:https');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mms-upd-'));
+process.env.HOME = HOME; process.env.USERPROFILE = HOME;
+delete process.env.MINIMALL_UPDATE_FEED;
+const updater = require('../src/updater');
+const revealed = [];
+updater.reveal = (p) => revealed.push(p);   // never open Finder / Explorer from a test
+
+const realHttpGet = http.get, realHttpsGet = https.get;
+/** routes: { "https://host/path": {status, headers, body} } — anything unrouted 404s. */
+function stubGet(routes) {
+  const make = () => (u, opts, cb) => {
+    const r = routes[u.toString()] || { status: 404, body: '' };
+    const res = new EventEmitter();
+    res.statusCode = r.status || 200; res.headers = r.headers || {}; res.resume = () => {};
+    const req = new EventEmitter(); req.destroy = () => {};
+    setImmediate(() => {
+      cb(res);
+      setImmediate(() => { if (r.body != null && r.body.length) res.emit('data', Buffer.from(r.body)); res.emit('end'); });
+    });
+    return req;
+  };
+  http.get = make(); https.get = make();
+}
+function restore() { http.get = realHttpGet; https.get = realHttpsGet; }
+
+const FEED = updater.DEFAULT_FEED;
+const ASSET = 'https://github.com/eurobuddha/minimall-core/releases/download/v9.9.9/miniMall-Studio-9.9.9-mac.dmg';
+const PAYLOAD = Buffer.from('pretend this is a dmg');
+const GOOD_SHA = crypto.createHash('sha256').update(PAYLOAD).digest('hex');
+const feed = (row, version = '9.9.9') => JSON.stringify({ app: 'miniMall Studio', version, notes: 'n', date: '2026-01-01',
+  platforms: { [updater.platformKey()]: row } });
+
+test('the feed is minimall-studio.json on the store host, over https', () => {
+  assert.strictEqual(FEED, 'https://eurobuddha.com/pandaapps/minimall-studio.json');
+});
+
+test('platform rows: mac-arm64, the installed Windows build, the portable Windows build', () => {
+  assert.strictEqual(updater.platformKey('darwin', 'arm64', '/Applications/miniMall Studio.app/Contents/MacOS/minimerch-studio'), 'mac-arm64');
+  assert.strictEqual(updater.platformKey('win32', 'x64', 'C:\\Users\\a b\\AppData\\Local\\miniMall Studio\\miniMallStudio.exe'), 'win-x64');
+  assert.strictEqual(updater.platformKey('win32', 'x64', 'C:\\Users\\a\\Downloads\\miniMall-Studio-0.1.4.exe'), 'win-x64-portable');
+});
+
+test('versions compare numerically, not as text', () => {
+  assert.strictEqual(updater.cmpVersion('0.1.10', '0.1.9'), 1);
+  assert.strictEqual(updater.cmpVersion('0.1.4', '0.1.4'), 0);
+  assert.strictEqual(updater.cmpVersion('0.1.3', '0.1.4'), -1);
+  assert.strictEqual(updater.cmpVersion('', updater.VERSION), -1);
+});
+
+test('the running version is package.json\'s', () => {
+  assert.strictEqual(updater.current().running, require('../package.json').version);
+});
+
+test('a feed row with no sha256 is NOT offered as an available update', async () => {
+  stubGet({ [FEED]: { body: feed({ file: ASSET, size: PAYLOAD.length }) } });
+  try {
+    const s = await updater.check();
+    assert.strictEqual(s.error, '', 'the feed itself parsed fine');
+    assert.strictEqual(s.version, '9.9.9');
+    assert.strictEqual(s.available, false, 'an update we would refuse to download is not "available"');
+    await assert.rejects(() => updater.download(), /no update to download|no sha256/);
+  } finally { restore(); }
+});
+
+test('the same or an older version is not an update', async () => {
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }, updater.VERSION) } });
+  try { assert.strictEqual((await updater.check()).available, false); } finally { restore(); }
+});
+
+test('a hashed update downloads to ~/Downloads, verifies and is revealed', async () => {
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [ASSET]: { body: PAYLOAD } });
+  try {
+    const s = await updater.check();
+    assert.strictEqual(s.available, true);
+    const dest = await updater.download();
+    assert.strictEqual(dest, path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg'));
+    assert.deepStrictEqual(fs.readFileSync(dest), PAYLOAD);
+    assert.ok(!fs.existsSync(dest + '.part'), 'the .part file was renamed away');
+    assert.deepStrictEqual(revealed, [dest], 'revealed, once');
+    assert.strictEqual(updater.current().downloaded, dest);
+  } finally { restore(); }
+});
+
+test('a wrong sha256 is refused and nothing is saved', async () => {
+  fs.rmSync(path.join(HOME, 'Downloads'), { recursive: true, force: true });
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: 'f'.repeat(64), size: PAYLOAD.length }) }, [ASSET]: { body: PAYLOAD } });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /sha256 mismatch/);
+    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg')));
+  } finally { restore(); }
+});
+
+test('a size that disagrees with the feed is refused', async () => {
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length + 999 }) }, [ASSET]: { body: PAYLOAD } });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /size mismatch/);
+  } finally { restore(); }
+});
+
+test('a redirect to http:// cannot downgrade the transfer', async () => {
+  const INSECURE = 'http://evil.example/miniMall-Studio-9.9.9-mac.dmg';
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: INSECURE }, body: '' },
+    [INSECURE]: { body: PAYLOAD },
+  });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /non-https/, 'one 302 must not turn the update channel into plaintext');
+  } finally { restore(); }
+});
+
+test('an http:// file url in the feed is refused', async () => {
+  const INSECURE = 'http://evil.example/miniMall-Studio-9.9.9-mac.dmg';
+  stubGet({ [FEED]: { body: feed({ file: INSECURE, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [INSECURE]: { body: PAYLOAD } });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /non-https/);
+  } finally { restore(); }
+});
+
+test('an unreachable feed never throws — the reason is kept for the Updates card', async () => {
+  stubGet({});
+  try {
+    const s = await updater.check();
+    assert.ok(s.checkedAt > 0);
+    assert.strictEqual(s.error, 'HTTP 404');
+  } finally { restore(); }
+});
+
+test.after(() => { fs.rmSync(HOME, { recursive: true, force: true }); });

@@ -4,12 +4,13 @@
 # Prereqs: brew install nsis   (pkg is auto-fetched by npx)
 # Usage:   npm run build:win
 # Produces: release/miniMall-Studio-<ver>-Setup.exe  (wraps a self-contained pkg .exe)
+#           release/miniMall-Studio-<ver>.exe        (that same .exe, published as the portable build)
 # ─────────────────────────────────────────────────────────────────────────────
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="0.1.3"
+VERSION="$(node -p "require('$PROJECT_DIR/package.json').version")"   # the one version: package.json
 OUT_DIR="$PROJECT_DIR/release"
 
 command -v makensis >/dev/null 2>&1 || { echo "❌  makensis not found. Install with: brew install nsis"; exit 1; }
@@ -25,6 +26,7 @@ PKGEOF
 rm -f "$PROJECT_DIR/pkg.config.json"
 
 echo "📦  Building NSIS one-click installer…"
-( cd "$SCRIPT_DIR" && makensis installer.nsi )
+( cd "$SCRIPT_DIR" && makensis "-DAPP_VERSION=$VERSION" installer.nsi )
 
-echo "✓  release/miniMall-Studio-${VERSION}-Setup.exe"
+cp "$OUT_DIR/miniMall Studio.exe" "$OUT_DIR/miniMall-Studio-${VERSION}.exe"   # the portable, under its published name
+echo "✓  release/miniMall-Studio-${VERSION}-Setup.exe + release/miniMall-Studio-${VERSION}.exe (portable)"

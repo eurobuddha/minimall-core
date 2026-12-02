@@ -8,7 +8,9 @@
 Unicode True
 
 !define APP_NAME       "miniMall Studio"
-!define APP_VERSION    "0.1.3"
+!ifndef APP_VERSION
+  !error "build/build-win.sh passes /DAPP_VERSION=<package.json version>"
+!endif
 !define APP_PUBLISHER  "miniMall"
 !define APP_URL        "https://github.com/eurobuddha/minima-core-apks"
 !define EXE_NAME       "miniMallStudio.exe"
@@ -26,7 +28,7 @@ ShowInstDetails        show
 Icon          "icon.ico"
 UninstallIcon "icon.ico"
 
-VIProductVersion       "0.1.3.0"
+VIProductVersion       "${APP_VERSION}.0"
 VIAddVersionKey "ProductName"      "${APP_NAME}"
 VIAddVersionKey "ProductVersion"   "${APP_VERSION}"
 VIAddVersionKey "CompanyName"      "${APP_PUBLISHER}"
@@ -39,6 +41,11 @@ Page instfiles
 Section "Install"
 
     SetOutPath "$INSTDIR"
+
+    ; ── An update is installed over a running studio (it runs hidden, so the user cannot close it):
+    ;    stop it first, or File cannot replace the locked .exe. Exit code ignored — "not running" is fine.
+    nsExec::Exec 'taskkill /F /IM ${EXE_NAME}'
+    Pop $0
 
     ; ── The self-contained studio binary + icon ──────────────────────────────
     File "/oname=${EXE_NAME}" "..\release\miniMall Studio.exe"

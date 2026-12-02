@@ -11,6 +11,10 @@
     <header>
       <h1>mini<span>Mall</span>-core</h1>
       <p class="sub">Build your native Minima-Core <b>Shop</b> + <b>Inbox</b> APKs — no Maxima, no MiniDapp.</p>
+      <div class="pills">
+        <span class="ver" id="hdrVer" title="App version"></span>
+        <button class="ver upd" id="hdrUpdate" title="A newer miniMall Studio is available" hidden></button>
+      </div>
     </header>
 
     <section class="card">
@@ -47,6 +51,17 @@
       <button class="build" id="build">Build shop bundle (.shop)</button>
       <div id="status" class="status"></div>
       <div id="downloads" class="downloads"></div>
+    </section>
+
+    <section class="card" id="updCard">
+      <h2>Updates</h2>
+      <p class="hint">miniMall Studio checks its own store feed for a newer build. A download is verified against the feed's sha256 before it is saved to your Downloads folder and shown to you; nothing installs by itself.</p>
+      <div id="updBody" class="updbody">Checking…</div>
+      <div class="prow">
+        <button class="ghost" id="updCheck">Check now</button>
+        <button class="build" id="updGet" hidden>Download</button>
+      </div>
+      <div id="updStatus" class="status"></div>
     </section>
   </div>
   <script src="/app.js"></script>

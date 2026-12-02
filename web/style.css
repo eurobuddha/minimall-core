@@ -44,3 +44,12 @@ textarea { min-height: 52px; resize: vertical; margin-top: 8px; }
 .dl { display: block; text-align: center; background: #1f1f2b; border: 1px solid #2a2a38; color: #fff;
   border-radius: 9px; padding: 12px; text-decoration: none; font-size: 14px; }
 .dl:hover { border-color: #F7931A; }
+.pills { display: flex; justify-content: center; gap: 6px; margin-top: 10px; }
+.ver { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .04em; color: #9a9aa8;
+  padding: 2px 8px; border: 1px solid #2a2a38; border-radius: 100px; background: transparent; user-select: text; }
+.ver:empty { display: none; }
+.upd { cursor: pointer; border-color: #F7931A; color: #F7931A; }
+.upd:hover { background: #F7931A; color: #000; }
+.ver[hidden] { display: none; }
+.updbody { font-size: 13px; color: #c8c8d4; margin-bottom: 10px; overflow-wrap: anywhere; }
+#updCard .build { padding: 12px; font-size: 14px; }

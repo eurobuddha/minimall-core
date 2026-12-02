@@ -1,0 +1,135 @@
+'use strict';
+/*
+ * updater.js — miniMall Studio learns about its own updates from a one-app store feed.
+ * Ported from minimaCore Desktop's main/updater.js (same rules; Electron's app/shell swapped for Node + the OS).
+ *
+ * The feed is a single manifest-only JSON (the PandaApps convention: metadata in the feed, binaries on
+ * GitHub Releases, sha256 per file), written by build/publish-feed.sh:
+ *   https://eurobuddha.com/pandaapps/minimall-studio.json
+ *   { "app": "miniMall Studio", "version": "0.1.4", "date": "…", "notes": "…",
+ *     "platforms": { "mac-arm64": { "file": "https://github.com/eurobuddha/minimall-core/releases/download/v0.1.4/miniMall-Studio-0.1.4-mac.dmg", "sha256": "…", "size": 123 },
+ *                    "win-x64": {…Setup.exe…}, "win-x64-portable": {…the standalone .exe…} } }
+ * check(): GET the feed (20 s, never an error to the user), compare with package.json's version.
+ * download(): fetch this platform's file to ~/Downloads, verify sha256 + size, reveal it. No silent install —
+ * the user opens the DMG (or runs the installer / the new portable .exe) exactly as for a fresh install.
+ *
+ * TRANSPORT RULES: https on EVERY hop (a redirect is re-checked, so one 302 can't downgrade the channel to
+ * http), and the sha256 is MANDATORY — a feed that omits it makes the update unavailable rather than
+ * unverified. Only loopback may use http, for a self-hosted feed on this machine (MINIMALL_UPDATE_FEED).
+ */
+const https = require('https');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const VERSION = require('../package.json').version;
+
+const DEFAULT_FEED = 'https://eurobuddha.com/pandaapps/minimall-studio.json';
+const CHECK_EVERY_MS = 6 * 3600_000;
+const INSTALLED_EXE = 'minimallstudio.exe';   // build/installer.nsi installs the studio under this name
+
+let status = { checkedAt: 0, available: false, version: '', notes: '', date: '', file: '', sha256: '', size: 0, error: '', downloaded: '' };
+let timer = null;
+
+function feedUrl() { return (process.env.MINIMALL_UPDATE_FEED || '').trim() || DEFAULT_FEED; }
+/** mac-arm64 | win-x64 (the NSIS install) | win-x64-portable (the standalone .exe) | linux-x64 (no build, never offered). */
+function platformKey(platform = process.platform, arch = process.arch, execPath = process.execPath) {
+  if (platform === 'darwin') return 'mac-' + (arch === 'arm64' ? 'arm64' : 'x64');
+  if (platform === 'win32') return path.win32.basename(execPath).toLowerCase() === INSTALLED_EXE ? 'win-x64' : 'win-x64-portable';
+  return 'linux-' + (arch === 'arm64' ? 'arm64' : 'x64');
+}
+/** semver-ish compare on the numeric dotted part: 1 if a > b, -1 if a < b, 0 if equal. */
+function cmpVersion(a, b) {
+  const pa = String(a || '').split(/[.-]/).map((x) => parseInt(x, 10)), pb = String(b || '').split(/[.-]/).map((x) => parseInt(x, 10));
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = Number.isFinite(pa[i]) ? pa[i] : 0, y = Number.isFinite(pb[i]) ? pb[i] : 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+/** https, or http ONLY to loopback (a self-hosted feed on this machine). Anything else is refused. */
+function schemeOk(u) {
+  return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost'));
+}
+
+function get(url, { timeout = 20000, maxRedirects = 5 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    // The scheme is checked on EVERY hop: a redirect is a new URL and gets the same check, so one 302 to
+    // http:// cannot silently downgrade the feed (which is the whole update channel) or the installer.
+    if (!schemeOk(u)) { reject(new Error('refusing a non-https update URL: ' + u.protocol + '//' + u.hostname)); return; }
+    const mod = u.protocol === 'http:' ? http : https;
+    const req = mod.get(u, { headers: { 'User-Agent': 'miniMall-Studio/' + VERSION, Accept: '*/*' }, timeout }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
+        res.resume(); return get(new URL(res.headers.location, url).toString(), { timeout, maxRedirects: maxRedirects - 1 }).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+      const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+/** Read the feed and remember what it says. Never throws; the reason lands in status.error. */
+async function check() {
+  try {
+    const url = feedUrl();
+    if (!schemeOk(new URL(url))) throw new Error('the update feed must be https');
+    const body = JSON.parse((await get(url)).toString('utf8'));
+    const p = (body.platforms || {})[platformKey()] || {};
+    const newer = cmpVersion(body.version, VERSION) > 0;
+    // The hash is required HERE too: an update the download step will refuse is not an available update,
+    // and offering it would put a dead "Update" button in front of the user.
+    const hashed = /^[0-9a-f]{64}$/.test(String(p.sha256 || '').toLowerCase());
+    status = { checkedAt: Date.now(), available: newer && !!p.file && hashed, version: String(body.version || ''), notes: String(body.notes || ''), date: String(body.date || ''),
+      file: String(p.file || ''), sha256: String(p.sha256 || '').toLowerCase(), size: Number(p.size || 0), error: '',
+      downloaded: status.downloaded && status.version === body.version ? status.downloaded : '' };
+  } catch (e) {
+    status = Object.assign({}, status, { checkedAt: Date.now(), error: (e && e.message) || String(e) });
+  }
+  return status;
+}
+
+/** Show the file in Finder / Explorer — revealed, never opened or run. Best effort: the path is reported either way. */
+function reveal(file) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', ['-R', file]]
+    : process.platform === 'win32' ? ['explorer.exe', ['/select,' + file]]
+    : ['xdg-open', [path.dirname(file)]];
+  execFile(cmd, args, () => {});   // explorer.exe exits 1 even on success; nothing to report
+}
+
+/** Download the platform file to ~/Downloads, verify sha256 + size, reveal it. Returns the path. */
+async function download() {
+  if (!status.available || !status.file) throw new Error('no update to download');
+  const u = new URL(status.file);
+  if (!schemeOk(u)) throw new Error('refusing a non-https download');
+  // The hash is MANDATORY: the mac build is ad-hoc signed and the Windows .exe files are unsigned, so the
+  // feed's sha256 is the only thing standing between this button and an arbitrary executable.
+  if (!/^[0-9a-f]{64}$/.test(status.sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
+  const buf = await get(status.file, { timeout: 15 * 60_000 });
+  const got = crypto.createHash('sha256').update(buf).digest('hex');
+  if (got !== status.sha256) throw new Error('sha256 mismatch — the download does not match the feed; not saved');
+  if (status.size > 0 && buf.length !== status.size) throw new Error('size mismatch — the download does not match the feed; not saved');
+  const dir = path.join(os.homedir(), 'Downloads');
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, path.basename(u.pathname) || ('miniMall-Studio-' + status.version));
+  fs.writeFileSync(dest + '.part', buf);
+  fs.renameSync(dest + '.part', dest);
+  status.downloaded = dest;
+  module.exports.reveal(dest);
+  return dest;
+}
+
+function start() {
+  if (timer) return;
+  setTimeout(() => check(), 8000).unref();
+  timer = setInterval(() => check(), CHECK_EVERY_MS);
+  timer.unref();
+}
+function current() { return Object.assign({ feed: feedUrl(), platform: platformKey(), running: VERSION }, status); }
+
+module.exports = { check, download, start, current, reveal, cmpVersion, platformKey, DEFAULT_FEED, VERSION };

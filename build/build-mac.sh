@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_NAME="miniMall Studio"
 BINARY_NAME="minimerch-studio"
-VERSION="0.1.3"
+VERSION="$(node -p "require('$PROJECT_DIR/package.json').version")"   # the one version: package.json
 OUT_DIR="$PROJECT_DIR/release"
 APP_DIR="$OUT_DIR/$APP_NAME.app"
 
@@ -93,6 +93,8 @@ chmod +x "$APP_DIR/Contents/MacOS/launcher"
 
 # Copy metadata
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP_DIR/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$APP_DIR/Contents/Info.plist"
 cp "$SCRIPT_DIR/icon.icns"  "$APP_DIR/Contents/Resources/icon.icns"
 
 # PkgInfo file
@@ -107,7 +109,7 @@ echo "✓  .app bundle created: $APP_DIR"
 echo ""
 echo "💿  Preparing .dmg..."
 
-DMG_NAME="miniMall-Studio-$VERSION.dmg"
+DMG_NAME="miniMall-Studio-$VERSION-mac.dmg"   # the name the release and the store publish
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
 TMP_DMG_DIR="$OUT_DIR/dmg_staging"
@@ -153,7 +155,7 @@ printf "║  💿 DMG:  %-48s║\n" "$DMG_NAME"
 printf "║  📁 In:   %-48s║\n" "release/"
 echo "╠═══════════════════════════════════════════════════════════╣"
 echo "║  To install:                                              ║"
-echo "║    Open release/miniMall-Studio-$VERSION.dmg            ║"
+echo "║    Open release/$DMG_NAME            ║"
 echo "║    Drag miniMall Studio to Applications                  ║"
 echo "║                                                           ║"
 echo "║  First launch: right-click → Open (bypasses Gatekeeper)  ║"

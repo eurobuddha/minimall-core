@@ -43,3 +43,15 @@ token, or whose currency is neither, is refused (the Shop app refuses such a `.s
 | Identity | Maxima `mxpublickey` | seed-derived, **forked HKDF path** (no clash with Mail) |
 
 [miniMall]: ../miniMall
+
+## Desktop builds + in-app updates
+`npm run build:mac` → `release/miniMall-Studio-<ver>-mac.dmg`; `npm run build:win` → `release/miniMall-Studio-<ver>-Setup.exe`
+and the portable `release/miniMall-Studio-<ver>.exe`. The version is `package.json`'s, everywhere.
+
+The studio checks its own feed, `https://eurobuddha.com/pandaapps/minimall-studio.json` (rows `mac-arm64`, `win-x64`,
+`win-x64-portable`), 8 s after launch and every 6 h (`src/updater.js`, ported from minimaCore Desktop). A newer build
+shows an `Update 0.1.5`-style pill under the title and a Download button in the **Updates** card; the file is
+fetched over https only (every redirect re-checked), verified against the feed's sha256 and size, saved to
+~/Downloads and revealed. Nothing installs by itself. Release: attach the three files to `gh release create v<ver>`,
+then `build/publish-feed.sh <ver> "<notes>"` (all three rows or nothing). `MINIMALL_UPDATE_FEED` points a test
+build at a loopback feed.
