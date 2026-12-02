@@ -43,7 +43,9 @@ function stubGet(routes) {
 function restore() { http.get = realHttpGet; https.get = realHttpsGet; }
 
 const FEED = updater.DEFAULT_FEED;
-const ASSET = 'https://github.com/eurobuddha/minimall-core/releases/download/v9.9.9/miniMall-Studio-9.9.9-mac.dmg';
+// This platform's own release asset for 9.9.9 (macOS and Windows; there is no Linux build to pin to).
+const ASSET = updater.releaseAsset(updater.platformKey(), '9.9.9');
+const ASSET_NAME = ASSET.split('/').pop();
 const PAYLOAD = Buffer.from('pretend this is a dmg');
 const GOOD_SHA = crypto.createHash('sha256').update(PAYLOAD).digest('hex');
 const feed = (row, version = '9.9.9') => JSON.stringify({ app: 'miniMall Studio', version, notes: 'n', date: '2026-01-01',
@@ -92,7 +94,7 @@ test('a hashed update downloads to ~/Downloads, verifies and is revealed', async
     const s = await updater.check();
     assert.strictEqual(s.available, true);
     const dest = await updater.download();
-    assert.strictEqual(dest, path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg'));
+    assert.strictEqual(dest, path.join(HOME, 'Downloads', ASSET_NAME));
     assert.deepStrictEqual(fs.readFileSync(dest), PAYLOAD);
     assert.ok(!fs.existsSync(dest + '.part'), 'the .part file was renamed away');
     assert.deepStrictEqual(revealed, [dest], 'revealed, once');
@@ -106,7 +108,7 @@ test('a wrong sha256 is refused and nothing is saved', async () => {
   try {
     await updater.check();
     await assert.rejects(() => updater.download(), /sha256 mismatch/);
-    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg')));
+    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', ASSET_NAME)));
   } finally { restore(); }
 });
 
@@ -135,10 +137,39 @@ test('an http:// file url in the feed is refused', async () => {
   const INSECURE = 'http://evil.example/miniMall-Studio-9.9.9-mac.dmg';
   stubGet({ [FEED]: { body: feed({ file: INSECURE, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [INSECURE]: { body: PAYLOAD } });
   try {
-    await updater.check();
-    await assert.rejects(() => updater.download(), /non-https/);
+    assert.strictEqual((await updater.check()).available, false, 'not this repo\'s release asset, so not offered');
+    await assert.rejects(() => updater.download(), /no update to download/);
   } finally { restore(); }
 });
+
+test('the live feed\'s rows (0.1.5, as published) are exactly the pinned release assets', () => {
+  // From https://eurobuddha.com/pandaapps/minimall-studio.json on 2026-12-02.
+  const R = 'https://github.com/eurobuddha/minimall-core/releases/download/v0.1.5/';
+  assert.strictEqual(updater.releaseAsset('mac-arm64', '0.1.5'), R + 'miniMall-Studio-0.1.5-mac.dmg');
+  assert.strictEqual(updater.releaseAsset('win-x64', '0.1.5'), R + 'miniMall-Studio-0.1.5-Setup.exe');
+  assert.strictEqual(updater.releaseAsset('win-x64-portable', '0.1.5'), R + 'miniMall-Studio-0.1.5.exe');
+  assert.strictEqual(updater.releaseAsset('linux-x64', '0.1.5'), '', 'no Linux build, nothing to offer');
+  assert.strictEqual(updater.releaseAsset('mac-arm64', '9.9.9/../../../x'), '', 'a version cannot carry a path');
+});
+
+for (const [why, file] of [
+  ['another host', 'https://evil.example/eurobuddha/minimall-core/releases/download/v9.9.9/' + ASSET_NAME],
+  ['another GitHub owner', 'https://github.com/someone-else/minimall-core/releases/download/v9.9.9/' + ASSET_NAME],
+  ['another repo of the same owner', 'https://github.com/eurobuddha/minimaDesk/releases/download/v9.9.9/' + ASSET_NAME],
+  ['the wrong asset name', ASSET.replace(ASSET_NAME, 'miniMall-Studio-9.9.9-evil.dmg')],
+  ['another version\'s tag', ASSET.replace('/v9.9.9/', '/v0.1.5/')],
+  ['a path that walks out of the repo', 'https://github.com/eurobuddha/minimall-core/releases/download/v9.9.9/../../../../someone-else/x/releases/download/v9.9.9/' + ASSET_NAME],
+]) {
+  test('a hashed feed row on ' + why + ' is not offered and cannot be downloaded', async () => {
+    stubGet({ [FEED]: { body: feed({ file, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [file]: { body: PAYLOAD } });
+    try {
+      const s = await updater.check();
+      assert.strictEqual(s.available, false);
+      assert.match(s.error, /not a miniMall Studio release asset/);
+      await assert.rejects(() => updater.download(), /no update to download/);
+    } finally { restore(); }
+  });
+}
 
 test('with the real feed, a redirect to http://127.0.0.1 is refused too (loopback http is for a loopback feed only)', async () => {
   const LOOP = 'http://127.0.0.1:3456/miniMall-Studio-9.9.9-mac.dmg';
@@ -182,7 +213,7 @@ test('a failed rename leaves no .part file behind', async () => {
   try {
     await updater.check();
     await assert.rejects(() => updater.download(), /could not save .*EBUSY/);
-    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg.part')));
+    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', ASSET_NAME + '.part')));
   } finally { fs.renameSync = realRename; restore(); }
 });
 

@@ -30,6 +30,11 @@ const VERSION = require('../package.json').version;
 const DEFAULT_FEED = 'https://eurobuddha.com/pandaapps/minimall-studio.json';
 const CHECK_EVERY_MS = 6 * 3600_000;
 const INSTALLED_EXE = 'minimallstudio.exe';   // build/installer.nsi installs the studio under this name
+// With the real feed the installer comes from this repo's releases and nowhere else: exactly the asset
+// build/publish-feed.sh writes for the platform row, under the tag of the version the feed announces.
+const RELEASES = 'https://github.com/eurobuddha/minimall-core/releases/download/';
+const ASSET = { 'mac-arm64': (v) => `miniMall-Studio-${v}-mac.dmg`, 'win-x64': (v) => `miniMall-Studio-${v}-Setup.exe`,
+  'win-x64-portable': (v) => `miniMall-Studio-${v}.exe` };
 
 let status = { checkedAt: 0, available: false, version: '', notes: '', date: '', file: '', sha256: '', size: 0, error: '', downloaded: '' };
 let timer = null;
@@ -57,6 +62,17 @@ function schemeOk(u) {
 }
 
 /** maxBytes > 0: abort as soon as the body grows past it (a feed's declared size), instead of buffering it all. */
+/** The one installer URL the real feed may name for this platform and version ('' if there is none). */
+function releaseAsset(key, version) {
+  const v = String(version || '');
+  // Digits and dots only, so the version cannot carry "/" or ".." into the path and walk out of this repo.
+  return ASSET[key] && /^\d+(\.\d+)*$/.test(v) ? RELEASES + 'v' + v + '/' + ASSET[key](v) : '';
+}
+/** A loopback test feed may name any URL schemeOk allows; the real feed only this app's own release asset. */
+function fileAllowed(file, key, version) {
+  return isLoopbackHttp(new URL(feedUrl())) ? schemeOk(new URL(file)) : file === releaseAsset(key, version);
+}
+
 function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -98,8 +114,12 @@ async function check() {
     // The hash is required HERE too: an update the download step will refuse is not an available update,
     // and offering it would put a dead "Update" button in front of the user.
     const hashed = /^[0-9a-f]{64}$/.test(String(p.sha256 || '').toLowerCase());
-    status = { checkedAt: Date.now(), available: newer && !!p.file && hashed, version: String(body.version || ''), notes: String(body.notes || ''), date: String(body.date || ''),
-      file: String(p.file || ''), sha256: String(p.sha256 || '').toLowerCase(), size: Number(p.size || 0), error: '',
+    // A hash proves only that the bytes match the feed; the URL pin is what keeps a bad feed row from
+    // offering someone else's executable (another host, another GitHub owner, another asset).
+    const pinned = !!p.file && fileAllowed(String(p.file), platformKey(), body.version);
+    status = { checkedAt: Date.now(), available: newer && hashed && pinned, version: String(body.version || ''), notes: String(body.notes || ''), date: String(body.date || ''),
+      file: String(p.file || ''), sha256: String(p.sha256 || '').toLowerCase(), size: Number(p.size || 0),
+      error: newer && p.file && !pinned ? 'the feed names an installer that is not a miniMall Studio release asset: ' + String(p.file) : '',
       downloaded: status.downloaded && status.version === body.version ? status.downloaded : '' };
   } catch (e) {
     status = Object.assign({}, status, { checkedAt: Date.now(), error: (e && e.message) || String(e) });
@@ -122,7 +142,7 @@ async function download() {
   // and the file must be verified against the row it was fetched for, not a newer one.
   const { file, sha256, size, version } = status;
   const u = new URL(file);
-  if (!schemeOk(u)) throw new Error('refusing a non-https download');
+  if (!schemeOk(u) || !fileAllowed(file, platformKey(), version)) throw new Error('refusing a non-https download, or one that is not a miniMall Studio release asset');
   // The hash is MANDATORY: the mac build is ad-hoc signed and the Windows .exe files are unsigned, so the
   // feed's sha256 is the only thing standing between this button and an arbitrary executable.
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
@@ -153,4 +173,4 @@ function start() {
 }
 function current() { return Object.assign({ feed: feedUrl(), platform: platformKey(), running: VERSION }, status); }
 
-module.exports = { check, download, start, current, reveal, cmpVersion, platformKey, DEFAULT_FEED, VERSION };
+module.exports = { check, download, start, current, reveal, cmpVersion, platformKey, releaseAsset, DEFAULT_FEED, VERSION };
