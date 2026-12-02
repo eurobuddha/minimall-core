@@ -105,44 +105,61 @@ rm "$OUT_DIR/$BINARY_NAME"
 
 echo "✓  .app bundle created: $APP_DIR"
 
-# ── 5. Create .dmg staging folder ────────────────────────────────────────────
-echo ""
-echo "💿  Preparing .dmg..."
-
+# ── 5. Sign the .app ─────────────────────────────────────────────────────────
+# DEFAULT: Developer ID + hardened runtime, notarized, ticket stapled to the app (family rule: every desktop
+# release DMG is signed, notarized, stapled and verified). Two stages, as maxima's desktop/release-mac.sh:
+# the app is stapled BEFORE it goes into the DMG, so it verifies offline too, then the DMG is notarized and
+# stapled on its own. MAC_SIGN=adhoc gives the old ad-hoc build for local tries only — never release it.
+# Identity: MAC_SIGN_IDENTITY, else the one "Developer ID Application" in the keychain; notarytool keychain
+# profile: NOTARY_PROFILE (default minimadesk).
 DMG_NAME="miniMall-Studio-$VERSION-mac.dmg"   # the name the release and the store publish
 DMG_PATH="$OUT_DIR/$DMG_NAME"
+xattr -cr "$APP_DIR"   # codesign refuses Finder info / resource-fork detritus, so clear it BEFORE signing
+if [ "${MAC_SIGN:-}" = "adhoc" ]; then
+    echo "✍️   Signing app bundle (ad-hoc, MAC_SIGN=adhoc — NOT for release)..."
+    codesign --force --deep --sign - "$APP_DIR"
+else
+    IDENTITY="${MAC_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')}"
+    PROFILE="${NOTARY_PROFILE:-minimadesk}"
+    [ -n "$IDENTITY" ] || { echo "❌  no 'Developer ID Application' identity in the keychain (MAC_SIGN=adhoc for a local, unreleasable build)"; exit 1; }
+    echo "✍️   Signing with $IDENTITY (hardened runtime)..."
+    # Inside out: the Node binary (with the JIT entitlements V8 needs), then the bundle, whose main
+    # executable is the launcher script.
+    SIGN=(codesign --force --timestamp --options runtime --entitlements "$SCRIPT_DIR/entitlements.plist" --sign "$IDENTITY")
+    "${SIGN[@]}" "$APP_DIR/Contents/MacOS/$BINARY_NAME"
+    "${SIGN[@]}" "$APP_DIR"
+    codesign --verify --deep --strict "$APP_DIR"
+    ZIP="$OUT_DIR/miniMall-Studio-$VERSION-app.zip"
+    rm -f "$ZIP"; ditto -c -k --keepParent "$APP_DIR" "$ZIP"
+    echo "📨  Notarizing the app (profile $PROFILE)..."
+    xcrun notarytool submit "$ZIP" --keychain-profile "$PROFILE" --wait | tee "$OUT_DIR/notary-app.log"
+    grep -q 'status: Accepted' "$OUT_DIR/notary-app.log" || { echo "❌  app notarization not accepted"; exit 1; }
+    xcrun stapler staple "$APP_DIR"
+    rm -f "$ZIP" "$OUT_DIR/notary-app.log"
+fi
+echo "✓  App signed: $APP_DIR"
 
-TMP_DMG_DIR="$OUT_DIR/dmg_staging"
-mkdir -p "$TMP_DMG_DIR"
-cp -R "$APP_DIR" "$TMP_DMG_DIR/"
-
-# Create symlink to /Applications for drag-install
-ln -s /Applications "$TMP_DMG_DIR/Applications"
-
-# ── 6. Sign and strip quarantine AFTER copying into staging ──────────────────
-# Must happen here — quarantine gets re-applied by cp -R, and the DMG
-# must be built from the already-signed, quarantine-free copy.
+# ── 6. Create the .dmg from the signed (and stapled) app ─────────────────────
 echo ""
-echo "✍️   Signing app bundle (ad-hoc)..."
-STAGED_APP="$TMP_DMG_DIR/$APP_NAME.app"
-codesign --force --deep --sign - "$STAGED_APP" 2>&1
-xattr -cr "$STAGED_APP" 2>/dev/null || true
-# Also clear from the original
-codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
-xattr -cr "$APP_DIR" 2>/dev/null || true
-echo "✓  Signed and quarantine cleared"
-
-# ── 7. Create .dmg ───────────────────────────────────────────────────────────
-# Build the DMG
-hdiutil create \
-    -volname "miniMall Studio" \
-    -srcfolder "$TMP_DMG_DIR" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH"
-
+echo "💿  Creating .dmg..."
+TMP_DMG_DIR="$OUT_DIR/dmg_staging"
+rm -rf "$TMP_DMG_DIR"; mkdir -p "$TMP_DMG_DIR"
+ditto "$APP_DIR" "$TMP_DMG_DIR/$APP_NAME.app"   # ditto keeps the signature and the stapled ticket intact
+ln -s /Applications "$TMP_DMG_DIR/Applications"   # drag-install target
+hdiutil create -volname "miniMall Studio" -srcfolder "$TMP_DMG_DIR" -ov -format UDZO "$DMG_PATH"
 rm -rf "$TMP_DMG_DIR"
 
+# ── 7. Sign, notarize, staple and verify the .dmg ────────────────────────────
+if [ "${MAC_SIGN:-}" != "adhoc" ]; then
+    codesign --force --timestamp --sign "$IDENTITY" "$DMG_PATH"
+    codesign --verify --strict "$DMG_PATH"
+    echo "📨  Notarizing the dmg (profile $PROFILE)..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$PROFILE" --wait | tee "$OUT_DIR/notary-dmg.log"
+    grep -q 'status: Accepted' "$OUT_DIR/notary-dmg.log" || { echo "❌  dmg notarization not accepted"; exit 1; }
+    rm -f "$OUT_DIR/notary-dmg.log"
+    xcrun stapler staple "$DMG_PATH"
+    bash "$SCRIPT_DIR/verify-mac.sh" "$DMG_PATH"
+fi
 echo "✓  DMG created: $DMG_PATH"
 
 # ── 8. Summary ────────────────────────────────────────────────────────────────
@@ -158,6 +175,5 @@ echo "║  To install:                                              ║"
 echo "║    Open release/$DMG_NAME            ║"
 echo "║    Drag miniMall Studio to Applications                  ║"
 echo "║                                                           ║"
-echo "║  First launch: right-click → Open (bypasses Gatekeeper)  ║"
 echo "╚═══════════════════════════════════════════════════════════╝"
 echo ""

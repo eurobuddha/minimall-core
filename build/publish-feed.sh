@@ -8,6 +8,7 @@
 #   mac-arm64         miniMall-Studio-<ver>-mac.dmg
 #   win-x64           miniMall-Studio-<ver>-Setup.exe   (the NSIS install; src/updater.js picks it when installed)
 #   win-x64-portable  miniMall-Studio-<ver>.exe         (the standalone .exe)
+# The mac DMG must pass build/verify-mac.sh (signed, notarized, stapled) or nothing is published.
 # Usage: build/publish-feed.sh <ver> "<release notes>"
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +22,11 @@ ROWS=""
 for pair in "mac-arm64:miniMall-Studio-$VER-mac.dmg" "win-x64:miniMall-Studio-$VER-Setup.exe" "win-x64-portable:miniMall-Studio-$VER.exe"; do
   key="${pair%%:*}"; name="${pair#*:}"; url="$BASE/$name"
   curl -fsSL -o "$TMP/$name" "$url" || { echo "$name is not on release v$VER - refusing to write a partial feed"; exit 1; }
+  # The mac row is written only for a DMG that is Developer ID signed, notarized and stapled (app and dmg) —
+  # checked on the very bytes the release serves, not on a local build.
+  if [ "$key" = "mac-arm64" ]; then
+    bash build/verify-mac.sh "$TMP/$name" || { echo "$name on release v$VER fails build/verify-mac.sh - refusing to publish the feed"; exit 1; }
+  fi
   sha="$(shasum -a 256 "$TMP/$name" | cut -d' ' -f1)"; size="$(wc -c < "$TMP/$name" | tr -d ' ')"
   echo "$key: $name sha256 $sha ($size bytes)"
   ROWS="$ROWS$key $url $sha $size\n"

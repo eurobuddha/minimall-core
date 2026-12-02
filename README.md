@@ -45,7 +45,8 @@ token, or whose currency is neither, is refused (the Shop app refuses such a `.s
 [miniMall]: ../miniMall
 
 ## Desktop builds + in-app updates
-`npm run build:mac` → `release/miniMall-Studio-<ver>-mac.dmg`; `npm run build:win` → `release/miniMall-Studio-<ver>-Setup.exe`
+`npm run build:mac` → `release/miniMall-Studio-<ver>-mac.dmg`, Developer ID signed with hardened runtime, notarized
+and stapled (app and dmg), then checked by `build/verify-mac.sh`; `MAC_SIGN=adhoc` makes an unreleasable local build; `npm run build:win` → `release/miniMall-Studio-<ver>-Setup.exe`
 and the portable `release/miniMall-Studio-<ver>.exe`. The version is `package.json`'s, everywhere.
 
 The studio checks its own feed, `https://eurobuddha.com/pandaapps/minimall-studio.json` (rows `mac-arm64`, `win-x64`,
