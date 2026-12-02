@@ -61,7 +61,6 @@ function schemeOk(u) {
   return u.protocol === 'https:' || (isLoopbackHttp(u) && isLoopbackHttp(new URL(feedUrl())));
 }
 
-/** maxBytes > 0: abort as soon as the body grows past it (a feed's declared size), instead of buffering it all. */
 /** The one installer URL the real feed may name for this platform and version ('' if there is none). */
 function releaseAsset(key, version) {
   const v = String(version || '');
@@ -73,10 +72,14 @@ function fileAllowed(file, key, version) {
   return isLoopbackHttp(new URL(feedUrl())) ? schemeOk(new URL(file)) : file === releaseAsset(key, version);
 }
 
-/** GitHub serves release assets from github.com and redirects to *.githubusercontent.com; nothing else is a release host. */
-const isGitHubHost = (u) => u.protocol === 'https:' && (u.hostname === 'github.com' || u.hostname.endsWith('.githubusercontent.com'));
+// GitHub serves a release asset from github.com and redirects it to release-assets.githubusercontent.com
+// (objects.githubusercontent.com before that). Only those three hosts; raw. and the other user-content hosts
+// serve anyone's files and are not release hosts.
+const GITHUB_RELEASE_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+const isGitHubHost = (u) => u.protocol === 'https:' && GITHUB_RELEASE_HOSTS.has(u.hostname);
 
-/** githubOnly: every hop, each redirect included, must stay on a GitHub release host (the installer download). */
+/** githubOnly: every hop, each redirect included, must stay on a GitHub release host (the installer download).
+ *  maxBytes > 0: abort as soon as the body grows past it (a feed's declared size), instead of buffering it all. */
 function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0, githubOnly = false } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -148,8 +151,8 @@ async function download() {
   const { file, sha256, size, version } = status;
   const u = new URL(file);
   if (!schemeOk(u) || !fileAllowed(file, platformKey(), version)) throw new Error('refusing a non-https download, or one that is not a miniMall Studio release asset');
-  // The hash is MANDATORY: the mac build is ad-hoc signed and the Windows .exe files are unsigned, so the
-  // feed's sha256 is the only thing standing between this button and an arbitrary executable.
+  // The hash is MANDATORY: the Windows .exe files are unsigned, so for them the feed's sha256 is the only check
+  // on the bytes (the mac DMG is also Developer ID signed and notarized, a second line of defence there).
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
   // The pinned URL is on github.com; its redirect must not be able to hand the download to another host either.
   // (A loopback test feed is exempt, as in fileAllowed.)

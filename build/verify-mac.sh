@@ -14,8 +14,22 @@ DINFO=$(codesign -dv --verbose=2 "$DMG" 2>&1 || true)
 echo "$DINFO" | grep -q 'Authority=Developer ID Application' || { echo "FAIL: dmg container not signed with Developer ID Application"; exit 1; }
 codesign --verify --strict "$DMG" && echo "ok: dmg container signature verified"
 xcrun stapler validate "$DMG" || { echo "FAIL: no notarization ticket stapled to the dmg"; exit 1; }
+# With Gatekeeper's assessments turned off (spctl --master-disable), spctl prints "accepted" for anything and adds
+# "override=security disabled": that verdict proves nothing. Releases are built on such a Mac, so this does not
+# fail — it warns loudly, and the signature, the "Notarized Developer ID" source and the stapled tickets (all
+# checked regardless) carry the gate. GATEKEEPER_STRICT=1 makes it a failure.
+gatekeeper_off() {
+  echo "$1" | grep -q 'override=security disabled' || return 0
+  GK_OFF=1
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  echo "!! WARNING: Gatekeeper assessments are DISABLED on this Mac (override=security disabled)."
+  echo "!! spctl's 'accepted' for $2 is NOT a Gatekeeper decision. Check on a Mac with it on."
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  [ "${GATEKEEPER_STRICT:-}" != "1" ] || { echo "FAIL: GATEKEEPER_STRICT=1 and Gatekeeper is off"; exit 1; }
+}
 DASSESS=$(spctl -a -t open --context context:primary-signature -v "$DMG" 2>&1 || true)
 echo "$DASSESS"
+gatekeeper_off "$DASSESS" "the dmg"
 echo "$DASSESS" | grep -q 'accepted' || { echo "FAIL: Gatekeeper rejects the dmg"; exit 1; }
 echo "$DASSESS" | grep -q 'Notarized Developer ID' || { echo "FAIL: Gatekeeper does not see a notarized Developer ID dmg"; exit 1; }
 MNT=$(mktemp -d)
@@ -32,5 +46,8 @@ codesign --verify --deep --strict --verbose=1 "$APP" || { echo "FAIL: codesign s
 xcrun stapler validate "$APP" || { echo "FAIL: no notarization ticket stapled to the app inside the dmg"; exit 1; }
 ASSESS=$(spctl --assess --type execute -v "$APP" 2>&1 || true)
 echo "$ASSESS"
+gatekeeper_off "$ASSESS" "the app"
+echo "$ASSESS" | grep -q 'accepted' || { echo "FAIL: Gatekeeper rejects the app"; exit 1; }
 echo "$ASSESS" | grep -q 'Notarized Developer ID' || { echo "FAIL: Gatekeeper does not see a notarized Developer ID app"; exit 1; }
-echo "ALL OK — $DMG installs cleanly on any Mac"
+if [ -n "${GK_OFF:-}" ]; then echo "ALL OK except the Gatekeeper verdict, which this Mac cannot give (assessments disabled) — $DMG"
+else echo "ALL OK — $DMG installs cleanly on any Mac"; fi

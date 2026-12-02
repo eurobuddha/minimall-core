@@ -197,6 +197,19 @@ test('a download redirect to GitHub\'s own asset host (*.githubusercontent.com) 
   } finally { restore(); }
 });
 
+test('raw.githubusercontent.com (anyone\'s repository files) is not a release host', async () => {
+  const RAW = 'https://raw.githubusercontent.com/someone-else/x/main/' + ASSET_NAME;
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: RAW }, body: '' },
+    [RAW]: { body: PAYLOAD },
+  });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /off GitHub/);
+  } finally { restore(); }
+});
+
 test('a lookalike host (githubusercontent.com.evil.example) is not GitHub', async () => {
   const FAKE = 'https://objects.githubusercontent.com.evil.example/' + ASSET_NAME;
   stubGet({
