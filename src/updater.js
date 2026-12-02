@@ -15,7 +15,8 @@
  *
  * TRANSPORT RULES: https on EVERY hop (a redirect is re-checked, so one 302 can't downgrade the channel to
  * http), and the sha256 is MANDATORY — a feed that omits it makes the update unavailable rather than
- * unverified. Only loopback may use http, for a self-hosted feed on this machine (MINIMALL_UPDATE_FEED).
+ * unverified. http is allowed only to loopback and only when the configured feed is itself a loopback http feed
+ * (a self-hosted test feed, MINIMALL_UPDATE_FEED) — with the real feed, no hop may be http at all.
  */
 const https = require('https');
 const http = require('http');
@@ -49,12 +50,14 @@ function cmpVersion(a, b) {
   }
   return 0;
 }
-/** https, or http ONLY to loopback (a self-hosted feed on this machine). Anything else is refused. */
+const isLoopbackHttp = (u) => u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
+/** https; http only to loopback, and only while the configured feed is itself loopback http. Anything else is refused. */
 function schemeOk(u) {
-  return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost'));
+  return u.protocol === 'https:' || (isLoopbackHttp(u) && isLoopbackHttp(new URL(feedUrl())));
 }
 
-function get(url, { timeout = 20000, maxRedirects = 5 } = {}) {
+/** maxBytes > 0: abort as soon as the body grows past it (a feed's declared size), instead of buffering it all. */
+function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     // The scheme is checked on EVERY hop: a redirect is a new URL and gets the same check, so one 302 to
@@ -63,10 +66,15 @@ function get(url, { timeout = 20000, maxRedirects = 5 } = {}) {
     const mod = u.protocol === 'http:' ? http : https;
     const req = mod.get(u, { headers: { 'User-Agent': 'miniMall-Studio/' + VERSION, Accept: '*/*' }, timeout }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
-        res.resume(); return get(new URL(res.headers.location, url).toString(), { timeout, maxRedirects: maxRedirects - 1 }).then(resolve, reject);
+        res.resume(); return get(new URL(res.headers.location, url).toString(), { timeout, maxRedirects: maxRedirects - 1, maxBytes }).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-      const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks)));
+      const chunks = []; let total = 0;
+      res.on('data', (c) => {
+        total += c.length; chunks.push(c);
+        if (maxBytes > 0 && total > maxBytes) { req.destroy(); reject(new Error('size mismatch — the download is larger than the feed says; not saved')); }
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks)));
       res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
@@ -105,21 +113,29 @@ function reveal(file) {
 /** Download the platform file to ~/Downloads, verify sha256 + size, reveal it. Returns the path. */
 async function download() {
   if (!status.available || !status.file) throw new Error('no update to download');
-  const u = new URL(status.file);
+  // One snapshot for the whole download: the 6-hourly check() may replace `status` while bytes are arriving,
+  // and the file must be verified against the row it was fetched for, not a newer one.
+  const { file, sha256, size, version } = status;
+  const u = new URL(file);
   if (!schemeOk(u)) throw new Error('refusing a non-https download');
   // The hash is MANDATORY: the mac build is ad-hoc signed and the Windows .exe files are unsigned, so the
   // feed's sha256 is the only thing standing between this button and an arbitrary executable.
-  if (!/^[0-9a-f]{64}$/.test(status.sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
-  const buf = await get(status.file, { timeout: 15 * 60_000 });
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('the feed carries no sha256 for this platform — refusing to download');
+  const buf = await get(file, { timeout: 15 * 60_000, maxBytes: size > 0 ? size : 0 });
   const got = crypto.createHash('sha256').update(buf).digest('hex');
-  if (got !== status.sha256) throw new Error('sha256 mismatch — the download does not match the feed; not saved');
-  if (status.size > 0 && buf.length !== status.size) throw new Error('size mismatch — the download does not match the feed; not saved');
+  if (got !== sha256) throw new Error('sha256 mismatch — the download does not match the feed; not saved');
+  if (size > 0 && buf.length !== size) throw new Error('size mismatch — the download does not match the feed; not saved');
   const dir = path.join(os.homedir(), 'Downloads');
   fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, path.basename(u.pathname) || ('miniMall-Studio-' + status.version));
-  fs.writeFileSync(dest + '.part', buf);
-  fs.renameSync(dest + '.part', dest);
-  status.downloaded = dest;
+  const dest = path.join(dir, path.basename(u.pathname) || ('miniMall-Studio-' + version));
+  try {
+    fs.writeFileSync(dest + '.part', buf);
+    fs.renameSync(dest + '.part', dest);   // fails on Windows while an older copy of this file is open or running
+  } catch (e) {
+    try { fs.unlinkSync(dest + '.part'); } catch (_) { /* never written, or already gone */ }
+    throw new Error('could not save ' + dest + ': ' + e.message);
+  }
+  if (status.version === version) status.downloaded = dest;
   module.exports.reveal(dest);
   return dest;
 }

@@ -1,6 +1,6 @@
 {
   "name": "@eurobuddha/mini-merch-core",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Build native Minima-Core shop + inbox APKs (Maxima-free, seed-derived sealed-box comms). Fork of miniMerch retargeted from MiniDapps to native Android APKs.",
   "main": "src/index.js",
   "bin": {
@@ -11,7 +11,7 @@
     "build": "node src/index.js build",
     "build:mac": "bash build/build-mac.sh",
     "build:win": "bash build/build-win.sh",
-    "test": "node test/builder-test.js && node --test test/updater-test.js"
+    "test": "node test/builder-test.js && node --test test/updater-test.js test/localguard-test.js"
   },
   "license": "MIT",
   "devDependencies": {

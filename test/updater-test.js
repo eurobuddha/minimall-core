@@ -24,7 +24,7 @@ const revealed = [];
 updater.reveal = (p) => revealed.push(p);   // never open Finder / Explorer from a test
 
 const realHttpGet = http.get, realHttpsGet = https.get;
-/** routes: { "https://host/path": {status, headers, body} } — anything unrouted 404s. */
+/** routes: { "https://host/path": {status, headers, body, delay} } — anything unrouted 404s; delay (ms) holds the body back. */
 function stubGet(routes) {
   const make = () => (u, opts, cb) => {
     const r = routes[u.toString()] || { status: 404, body: '' };
@@ -33,7 +33,8 @@ function stubGet(routes) {
     const req = new EventEmitter(); req.destroy = () => {};
     setImmediate(() => {
       cb(res);
-      setImmediate(() => { if (r.body != null && r.body.length) res.emit('data', Buffer.from(r.body)); res.emit('end'); });
+      const send = () => { if (r.body != null && r.body.length) res.emit('data', Buffer.from(r.body)); res.emit('end'); };
+      if (r.delay) setTimeout(send, r.delay); else setImmediate(send);
     });
     return req;
   };
@@ -137,6 +138,52 @@ test('an http:// file url in the feed is refused', async () => {
     await updater.check();
     await assert.rejects(() => updater.download(), /non-https/);
   } finally { restore(); }
+});
+
+test('with the real feed, a redirect to http://127.0.0.1 is refused too (loopback http is for a loopback feed only)', async () => {
+  const LOOP = 'http://127.0.0.1:3456/miniMall-Studio-9.9.9-mac.dmg';
+  stubGet({
+    [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) },
+    [ASSET]: { status: 302, headers: { location: LOOP }, body: '' },
+    [LOOP]: { body: PAYLOAD },
+  });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /non-https/);
+  } finally { restore(); }
+});
+
+test('a body larger than the feed\'s size is aborted, not buffered and saved', async () => {
+  const BIG = Buffer.alloc(PAYLOAD.length + 1000, 7);
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [ASSET]: { body: BIG } });
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /larger than the feed says/);
+  } finally { restore(); }
+});
+
+test('a feed re-check during a download does not change what the file is verified against', async () => {
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [ASSET]: { body: PAYLOAD, delay: 50 } });
+  try {
+    await updater.check();
+    const pending = updater.download();   // its request is already out, against the row above
+    stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: 'f'.repeat(64), size: 3 }, '9.9.10') } });
+    assert.strictEqual((await updater.check()).version, '9.9.10', 'the re-check landed before the bytes did');
+    const dest = await pending;
+    assert.deepStrictEqual(fs.readFileSync(dest), PAYLOAD);
+    assert.strictEqual(updater.current().downloaded, '', 'the 9.9.9 file is not reported as the 9.9.10 download');
+  } finally { restore(); }
+});
+
+test('a failed rename leaves no .part file behind', async () => {
+  const realRename = fs.renameSync;
+  stubGet({ [FEED]: { body: feed({ file: ASSET, sha256: GOOD_SHA, size: PAYLOAD.length }) }, [ASSET]: { body: PAYLOAD } });
+  fs.renameSync = () => { throw new Error('EBUSY: resource busy or locked'); };
+  try {
+    await updater.check();
+    await assert.rejects(() => updater.download(), /could not save .*EBUSY/);
+    assert.ok(!fs.existsSync(path.join(HOME, 'Downloads', 'miniMall-Studio-9.9.9-mac.dmg.part')));
+  } finally { fs.renameSync = realRename; restore(); }
 });
 
 test('an unreachable feed never throws — the reason is kept for the Updates card', async () => {

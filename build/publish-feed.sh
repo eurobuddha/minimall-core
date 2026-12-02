@@ -25,7 +25,7 @@ for pair in "mac-arm64:miniMall-Studio-$VER-mac.dmg" "win-x64:miniMall-Studio-$V
   echo "$key: $name sha256 $sha ($size bytes)"
   ROWS="$ROWS$key $url $sha $size\n"
 done
-printf "$ROWS" | python3 -c '
+printf '%b' "$ROWS" | python3 -c '
 import json, sys, datetime
 ver, notes, out = sys.argv[1], sys.argv[2], sys.argv[3]
 plat = {}
@@ -37,12 +37,19 @@ assert sorted(plat) == ["mac-arm64", "win-x64", "win-x64-portable"], plat
 json.dump({"app": "miniMall Studio", "version": ver, "date": datetime.date.today().isoformat(), "notes": notes, "platforms": plat},
           open(out, "w"), indent=2)
 ' "$VER" "$NOTES" "$FEED"
+# Upload beside the live file, then rename over it: an app checking mid-upload reads the old feed or the new one,
+# never half of one.
 ssh "$HOST" "mkdir -p $REMOTE_DIR"
-scp -q "$FEED" "$HOST:$REMOTE_DIR/minimall-studio.json"
-curl -fsSL https://eurobuddha.com/pandaapps/minimall-studio.json | python3 -c "
-import sys, json
-d = json.load(sys.stdin); p = d.get('platforms', {}); need = ['mac-arm64', 'win-x64', 'win-x64-portable']
-missing = [k for k in need if k not in p or d['version'] not in p[k]['file'] or len(p[k].get('sha256', '')) != 64]
-print('live feed:', d['version'], sorted(p))
-if d['version'] != '$VER' or missing: print('INCOMPLETE FEED - missing', missing); sys.exit(1)
-print('ALL THREE PLATFORMS IN THE FEED')"
+scp -q "$FEED" "$HOST:$REMOTE_DIR/minimall-studio.json.tmp"
+ssh "$HOST" "mv -f $REMOTE_DIR/minimall-studio.json.tmp $REMOTE_DIR/minimall-studio.json"
+# The live feed must be exactly what was written here — version, every file url, every sha256 and size.
+curl -fsSL -H 'Cache-Control: no-cache' -o "$TMP/live.json" https://eurobuddha.com/pandaapps/minimall-studio.json
+python3 - "$FEED" "$TMP/live.json" "$VER" <<'PY'
+import json, sys
+want, live, ver = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
+for k, row in sorted(live.get("platforms", {}).items()):
+    print("live", k, row.get("file"), "sha256", row.get("sha256"), row.get("size"))
+if live != want or live.get("version") != ver:
+    print("LIVE FEED DIFFERS FROM WHAT WAS WRITTEN"); sys.exit(1)
+print("LIVE FEED VERIFIED: version", ver, "- all three platforms, sha256 rows match")
+PY

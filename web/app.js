@@ -141,7 +141,7 @@ document.getElementById('build').addEventListener('click', async () => {
       mode: 'units', price: String(p.price || '0'), maxUnits: parseInt(p.maxUnits || 10, 10) || 10, image: p.image || '' })),
   };
   try {
-    const r = await fetch('/api/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+    const r = await fetch('/api/build', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MiniMall-Studio': '1' }, body: JSON.stringify(cfg) });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'build failed');
     status.textContent = '✓ Built. Download the .shop file and share it with customers — they open it in the miniMall Shop app.';
@@ -154,7 +154,7 @@ document.getElementById('build').addEventListener('click', async () => {
 
 // ── App updates ──────────────────────────────────────────────────────────────
 // The store feed is checked by the studio process (src/updater.js); the pill appears when a newer build exists.
-// The POSTs carry X-MiniMall-Studio so no other web page can drive them (see fromStudioPage in src/studio.js).
+// The POSTs carry X-MiniMall-Studio so no other web page can drive them (src/localguard.js).
 const updPost = async (what) => {
   const r = await fetch('/api/update/' + what, { method: 'POST', headers: { 'X-MiniMall-Studio': '1' } });
   const j = await r.json();

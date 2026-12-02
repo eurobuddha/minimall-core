@@ -9,6 +9,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const builder = require('./builder');
 const updater = require('./updater');
+const { loopbackHost, fromStudioPage } = require('./localguard');
 
 const PORT = process.env.PORT || 3456;
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -47,14 +48,8 @@ async function handleBuild(req, res) {
   }
 }
 
-// The update POSTs fetch from the network and write to ~/Downloads, so only this studio's own page may send
-// them: a custom header forces a CORS preflight no other origin can pass, and the Host check stops a
-// DNS-rebound name from posing as same-origin.
-function fromStudioPage(req) {
-  return req.headers['x-minimall-studio'] === '1' && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host || '');
-}
+// The update POSTs fetch from the network and write to ~/Downloads: only the studio's own page may send them.
 async function handleUpdate(req, res, action) {
-  if (!fromStudioPage(req)) return jsonResponse(res, 403, { error: 'forbidden' });
   try {
     if (action === 'check') { await updater.check(); return jsonResponse(res, 200, updater.current()); }
     const file = await updater.download();
@@ -76,9 +71,13 @@ function handleDownload(res, name) {
 
 const server = http.createServer(async (req, res) => {
   // No CORS headers: the UI is same-origin, and this server shells out to gradle — we don't want
-  // arbitrary web pages able to drive it. (Also bound to loopback below.)
+  // arbitrary web pages able to drive it. (Also bound to loopback below.) Every /api/ request must name this
+  // machine in Host; every request that acts must also come from the studio's own page (src/localguard.js).
   const url = req.url.split('?')[0];
+  const forbidden = () => jsonResponse(res, 403, { error: 'forbidden' });
   try {
+    if (url.startsWith('/api/') && !loopbackHost(req)) return forbidden();
+    if (req.method === 'POST' && !fromStudioPage(req)) return forbidden();
     if (url === '/' || url === '/index.html') return serveFile(res, path.join(WEB_DIR, 'index.html'));
     if (url === '/app.js') return serveFile(res, path.join(WEB_DIR, 'app.js'));
     if (url === '/style.css') return serveFile(res, path.join(WEB_DIR, 'style.css'));

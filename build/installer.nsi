@@ -46,6 +46,7 @@ Section "Install"
     ;    stop it first, or File cannot replace the locked .exe. Exit code ignored — "not running" is fine.
     nsExec::Exec 'taskkill /F /IM ${EXE_NAME}'
     Pop $0
+    Sleep 1000   ; let Windows release the killed .exe's file lock before File overwrites it
 
     ; ── The self-contained studio binary + icon ──────────────────────────────
     File "/oname=${EXE_NAME}" "..\release\miniMall Studio.exe"
