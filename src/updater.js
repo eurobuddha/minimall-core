@@ -66,7 +66,12 @@ function get(url, { timeout = 20000, maxRedirects = 5, maxBytes = 0 } = {}) {
     const mod = u.protocol === 'http:' ? http : https;
     const req = mod.get(u, { headers: { 'User-Agent': 'miniMall-Studio/' + VERSION, Accept: '*/*' }, timeout }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
-        res.resume(); return get(new URL(res.headers.location, url).toString(), { timeout, maxRedirects: maxRedirects - 1, maxBytes }).then(resolve, reject);
+        res.resume();
+        // This runs in the response callback, outside the promise executor: a Location that is not a URL
+        // ("https://exa mple.com/x") would throw past the promise and kill the studio. Reject instead.
+        let next;
+        try { next = new URL(res.headers.location, url).toString(); } catch (e) { return reject(new Error('bad redirect from the update host')); }
+        return get(next, { timeout, maxRedirects: maxRedirects - 1, maxBytes }).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
       const chunks = []; let total = 0;

@@ -186,6 +186,18 @@ test('a failed rename leaves no .part file behind', async () => {
   } finally { fs.renameSync = realRename; restore(); }
 });
 
+test('a feed host redirecting to an unparseable Location is a failed check, not a crashed studio (real local server)', { timeout: 5000 }, async (t) => {
+  // Before the fix the throw escaped the promise: the studio process died, and here check() never settled.
+  // The timeout turns that into a failure, and the cleanup runs from t.after so a hung check cannot hang the run.
+  const server = http.createServer((req, res) => { res.writeHead(302, { Location: 'https://exa mple.com/x' }); res.end(); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();
+  process.env.MINIMALL_UPDATE_FEED = 'http://127.0.0.1:' + server.address().port + '/minimall-studio.json';
+  t.after(() => { delete process.env.MINIMALL_UPDATE_FEED; server.close(); });
+  const s = await updater.check();
+  assert.strictEqual(s.error, 'bad redirect from the update host');   // (a failed check keeps the last good answer, as before)
+});
+
 test('an unreachable feed never throws — the reason is kept for the Updates card', async () => {
   stubGet({});
   try {
